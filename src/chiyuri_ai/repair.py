@@ -36,7 +36,7 @@ _PROTECTED_FILES = frozenset(
     }
 )
 _PROTECTED_DIRECTORIES = frozenset(
-    {".github", ".git", ".venv", "build", "dist", "node_modules", "packaging", "venv"}
+    {".github", ".git", ".venv", "__pycache__", "build", "dist", "node_modules", "packaging", "venv"}
 )
 _DIFF_HEADER = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _PROPOSAL_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -91,7 +91,7 @@ def _safe_patch_path(raw: str) -> str:
     if any(part.endswith((".", " ")) for part in path.parts):
         raise RepairError("Patch path is not valid on Windows")
     if any(
-        re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)", part, re.IGNORECASE)
+        re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", part, re.IGNORECASE)
         for part in path.parts
     ):
         raise RepairError("Patch path uses a reserved Windows device name")
@@ -99,7 +99,7 @@ def _safe_patch_path(raw: str) -> str:
         raise RepairError("Patch targets a protected directory")
     if path.suffix.casefold() not in _ALLOWED_SUFFIXES:
         raise RepairError("Only existing Python and Markdown files may be patched")
-    if path.name in _PROTECTED_FILES:
+    if path.name.casefold() in _PROTECTED_FILES:
         raise RepairError("Patch targets a protected security file")
     return path.as_posix()
 
@@ -115,6 +115,14 @@ def _safe_tracked_path(raw: str) -> str:
         or any(part in {"", ".", ".."} for part in raw.split("/"))
     ):
         raise RepairError("Git returned an unsafe tracked file path")
+    parts = PurePosixPath(raw).parts
+    if any(part.endswith((".", " ")) for part in parts):
+        raise RepairError("Tracked path is not valid on Windows")
+    if any(
+        re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", part, re.IGNORECASE)
+        for part in parts
+    ):
+        raise RepairError("Tracked path uses a reserved Windows device name")
     return PurePosixPath(raw).as_posix()
 
 

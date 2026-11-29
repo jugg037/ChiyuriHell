@@ -25,7 +25,7 @@ def _project(tmp_path: Path) -> Path:
         "VALUE = 1\n", encoding="utf-8"
     )
     (root / "tests" / "test_sample.py").write_text(
-        "from chiyuri_ai.sample import VALUE\n\n"
+        "from chiyuri_ai.sample import VALUE\n\n\n"
         "def test_value():\n    assert VALUE == 1\n",
         encoding="utf-8",
     )
