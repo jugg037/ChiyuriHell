@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 import os
 from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from chiyuri_ai.models import Capability, GenerationRequest, GenerationResult
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, new_url):
+        return None
 
 
 class LlamaCppServerAdapter:
@@ -24,6 +29,7 @@ class LlamaCppServerAdapter:
         )).rstrip("/")
         self._model_id = model_id or os.getenv("CHIYURI_LLAMACPP_MODEL", "local-llm")
         self.timeout_seconds = timeout_seconds
+        self._opener = build_opener(_NoRedirectHandler)
 
     @property
     def model_id(self) -> str:
@@ -36,7 +42,7 @@ class LlamaCppServerAdapter:
     def is_available(self) -> bool:
         try:
             request = Request(f"{self.base_url}/health", method="GET")
-            with urlopen(request, timeout=1.5) as response:
+            with self._opener.open(request, timeout=1.5) as response:
                 return 200 <= response.status < 300
         except (OSError, URLError, TimeoutError):
             return False
@@ -63,7 +69,7 @@ class LlamaCppServerAdapter:
             method="POST",
         )
         try:
-            with urlopen(http_request, timeout=self.timeout_seconds) as response:
+            with self._opener.open(http_request, timeout=self.timeout_seconds) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except (OSError, URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"llama.cpp request failed: {exc}") from exc

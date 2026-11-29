@@ -5,9 +5,8 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-from pathlib import Path
-from urllib.parse import urlsplit
 from typing import Any
+from urllib.parse import urlsplit
 
 from chiyuri_ai.diagnostics import MAX_LOG_BYTES, DiagnosticCenter, redact_text
 from chiyuri_ai.models import Capability, GenerationRequest
@@ -22,42 +21,48 @@ _RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
         "local_model_unavailable",
         "warning",
         "Локальный ИИ-сервер не отвечает",
-        "Проверь, запущен ли llama.cpp server, адрес и порт 127.0.0.1:8080, а также доступность модели.",
+        ("Проверь, запущен ли llama.cpp server, адрес и порт 127.0.0.1:8080, "
+         "а также доступность модели."),
         (r"connection refused", r"winerror 10061", r"econnrefused", r"failed to connect"),
     ),
     (
         "missing_dependency",
         "error",
         "Не найдена зависимость Python",
-        "Проверь установку пакета в окружении Chiyuri AI. Для DLL-ошибок проверь совместимость архитектуры и runtime.",
+        ("Проверь установку пакета в окружении Chiyuri AI. Для DLL-ошибок проверь "
+         "совместимость архитектуры и runtime."),
         (r"modulenotfounderror", r"no module named", r"cannot import name"),
     ),
     (
         "permission_denied",
         "error",
         "Отказано в доступе к файлу или каталогу",
-        "Проверь права текущего пользователя, блокировку файла другим процессом и доступность каталога.",
+        ("Проверь права текущего пользователя, блокировку файла другим процессом "
+         "и доступность каталога."),
         (r"permissionerror", r"permission denied", r"access is denied", r"winerror 5"),
     ),
     (
         "sqlite_locked",
         "warning",
         "База данных SQLite заблокирована",
-        "Закрой лишние экземпляры приложения, проверь завершение фоновых потоков и доступность файла базы.",
+        ("Закрой лишние экземпляры приложения, проверь завершение фоновых потоков "
+         "и доступность файла базы."),
         (r"database is locked", r"sqlite3\.operationalerror", r"database table is locked"),
     ),
     (
         "cuda_oom",
         "error",
         "Недостаточно видеопамяти CUDA",
-        "Уменьши размер модели или контекст, закрой другие GPU-приложения либо включи CPU/RAM offload.",
+        ("Уменьши размер модели или контекст, закрой другие GPU-приложения "
+         "либо включи CPU/RAM offload."),
         (r"cuda out of memory", r"out of memory", r"cublas_status_alloc_failed"),
     ),
     (
         "dll_runtime",
         "error",
         "Ошибка загрузки DLL или нативного runtime",
-        "Проверь разрядность Python и библиотек, Visual C++ Redistributable и совместимость драйвера.",
+        ("Проверь разрядность Python и библиотек, Visual C++ Redistributable "
+         "и совместимость драйвера."),
         (r"dll load failed", r"specified module could not be found", r"bad image format"),
     ),
 )
@@ -92,10 +97,13 @@ class LocalDiagnosticAnalyzer:
         """Read a strict byte/line/character-bounded tail of rotated application logs."""
         chunks: list[str] = []
         paths = [
+            *(
+                self.diagnostics.log_path.with_name(
+                    f"{self.diagnostics.log_path.name}.{index}"
+                )
+                for index in range(3, 0, -1)
+            ),
             self.diagnostics.log_path,
-            *(self.diagnostics.log_path.with_name(
-                f"{self.diagnostics.log_path.name}.{index}"
-            ) for index in range(1, 4)),
         ]
         for path in paths:
             try:
@@ -135,7 +143,10 @@ class LocalDiagnosticAnalyzer:
                     "id": "unclassified_error",
                     "severity": "warning",
                     "title": "Обнаружена ошибка без известного шаблона",
-                    "advice": "Открой подробный журнал диагностики и проверь первую ошибку перед цепочкой последующих исключений.",
+                    "advice": (
+                        "Открой подробный журнал диагностики и проверь первую ошибку "
+                        "перед цепочкой последующих исключений."
+                    ),
                 }
             )
         return findings

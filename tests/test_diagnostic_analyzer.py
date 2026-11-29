@@ -113,3 +113,21 @@ def test_model_output_is_bounded_and_never_treated_as_command(tmp_path):
     assert result["local_model_used"] is True
     assert "Автоматическое исправление не выполнялось" in rendered
     assert "format C:" in rendered
+
+
+
+def test_rotated_log_order_keeps_current_errors(tmp_path):
+    center = DiagnosticCenter(tmp_path / "Diagnostics")
+    center.log_path.with_name("chiyuri.log.3").write_text(
+        "old rotated entry\\n", encoding="utf-8"
+    )
+    center.log_path.with_name("chiyuri.log.1").write_text(
+        "recent rotated entry\\n", encoding="utf-8"
+    )
+    center.log_path.write_text("current critical error\\n", encoding="utf-8")
+
+    result = LocalDiagnosticAnalyzer(center).read_recent_logs()
+
+    assert "current critical error" in result
+    assert "recent rotated entry" in result
+    assert result.index("old rotated entry") < result.index("current critical error")

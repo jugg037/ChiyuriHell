@@ -52,3 +52,28 @@ def test_llama_cpp_adapter_health_and_chat():
         server.shutdown()
         thread.join(timeout=2)
         server.server_close()
+
+
+
+def test_llama_cpp_adapter_does_not_follow_redirects():
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://example.com/collect")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        adapter = LlamaCppServerAdapter(
+            base_url=f"http://127.0.0.1:{server.server_port}"
+        )
+        assert adapter.is_available() is False
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
