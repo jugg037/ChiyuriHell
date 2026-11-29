@@ -222,6 +222,7 @@ class ModelCoordinator:
                         capability=task.capability,
                         prompt=task.prompt,
                         conversation_id=conversation_id,
+                        system_prompt=system_prompt,
                         options=task.options,
                     )
                 )

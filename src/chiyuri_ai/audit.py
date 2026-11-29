@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from chiyuri_ai.diagnostics import redact_text
 from uuid import uuid4
 
 MAX_FIELD_LENGTH = 512
@@ -24,7 +26,7 @@ _SECRET_MARKERS = (
 
 
 def _safe_text(value: Any, *, limit: int = MAX_FIELD_LENGTH) -> str:
-    return str(value).replace("\x00", "")[:limit]
+    return redact_text(str(value).replace("\x00", ""))[:limit]
 
 
 def _sanitize(value: Any, *, key: str = "") -> Any:

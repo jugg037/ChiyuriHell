@@ -11,11 +11,13 @@ class FakeAdapter:
     model_id: str
     capabilities: frozenset[Capability]
     output: str
+    system_prompt_received: str = ""
 
     def is_available(self):
         return True
 
     def generate(self, request):
+        self.system_prompt_received = request.system_prompt
         return GenerationResult(self.model_id, self.output)
 
 
@@ -34,6 +36,7 @@ def test_specialist_results_are_synthesized_by_central_chat_model():
     assert result.assistant_message == "I see a red car"
     assert result.central_model_id == "central-1"
     assert result.specialists[0].model_id == "vision-1"
+    assert router.adapters["vision-1"].system_prompt_received == "You are Chiyuri"
 
 
 def test_unavailable_specialist_is_reported_and_central_model_still_answers():

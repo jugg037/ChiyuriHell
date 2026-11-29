@@ -46,3 +46,21 @@ def test_audit_metadata_is_bounded(tmp_path):
     metadata = {f"blob_{index}": "x" * 512 for index in range(100)}
     event = log.append(action_id="test", metadata=metadata)
     assert event.metadata == {"truncated": True, "reason": "metadata size limit"}
+
+
+
+def test_audit_redacts_embedded_secrets_from_text_fields_and_metadata(tmp_path):
+    log = AuditLog(tmp_path / "audit.sqlite3")
+    event = log.append(
+        action_id="browser.search",
+        target="https://example.test/?token=query-secret-value",
+        description="Authorization: Bearer bearer-secret-value",
+        metadata={"note": "api_token=metadata-secret-value"},
+    )
+
+    serialized = repr(event)
+
+    assert "query-secret-value" not in serialized
+    assert "bearer-secret-value" not in serialized
+    assert "metadata-secret-value" not in serialized
+    assert "[REDACTED]" in serialized
