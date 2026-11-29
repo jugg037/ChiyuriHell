@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -241,6 +242,7 @@ class RepairProposalService:
         *,
         input_text: str | None = None,
         check: bool = True,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
             result = subprocess.run(
@@ -254,6 +256,7 @@ class RepairProposalService:
                 timeout=self.timeout_seconds,
                 shell=False,
                 check=False,
+                env=env,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise RepairError(f"Fixed validation tool failed: {type(exc).__name__}") from exc
@@ -344,6 +347,11 @@ class RepairProposalService:
                 ],
                 cwd,
                 check=False,
+                env={
+                    **os.environ,
+                    "PYTHONPATH": str(cwd / "src"),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
             )
         except RepairError as exc:
             return (RepairCheck("pytest", False, str(exc)[:MAX_COMMAND_OUTPUT]),)

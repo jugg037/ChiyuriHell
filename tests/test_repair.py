@@ -21,6 +21,7 @@ def _project(tmp_path: Path) -> Path:
     root = tmp_path / "project"
     (root / "src" / "chiyuri_ai").mkdir(parents=True)
     (root / "tests").mkdir()
+    (root / "src" / "chiyuri_ai" / "__init__.py").write_text("", encoding="utf-8")
     (root / "src" / "chiyuri_ai" / "sample.py").write_text(
         "VALUE = 1\n", encoding="utf-8"
     )
@@ -149,7 +150,7 @@ def test_apply_requires_separate_approval_for_patch_and_test_execution(tmp_path)
         proposal.proposal_id, approved=True, tests_approved=True
     )
 
-    assert result.applied is True
+    assert result.applied is True, result.checks
     assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(
         encoding="utf-8"
     ) == "VALUE = 2\n"
