@@ -80,7 +80,7 @@ def _safe_patch_path(raw: str) -> str:
         or "\\" in raw
         or "\x00" in raw
         or raw.startswith(("/", "~"))
-        or re.match(r"^[A-Za-z]:", raw)
+        or ":" in raw
     ):
         raise RepairError("Patch contains an unsafe file path")
     path = PurePosixPath(raw)
@@ -88,6 +88,13 @@ def _safe_patch_path(raw: str) -> str:
         raise RepairError("Patch contains a path traversal")
     if any(ord(char) < 32 for char in raw):
         raise RepairError("Patch path contains control characters")
+    if any(part.endswith((".", " ")) for part in path.parts):
+        raise RepairError("Patch path is not valid on Windows")
+    if any(
+        re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)", part, re.IGNORECASE)
+        for part in path.parts
+    ):
+        raise RepairError("Patch path uses a reserved Windows device name")
     if any(part.casefold() in _PROTECTED_DIRECTORIES for part in path.parts):
         raise RepairError("Patch targets a protected directory")
     if path.suffix.casefold() not in _ALLOWED_SUFFIXES:
@@ -104,7 +111,7 @@ def _safe_tracked_path(raw: str) -> str:
         or raw.startswith("/")
         or "\\" in raw
         or "\x00" in raw
-        or re.match(r"^[A-Za-z]:", raw)
+        or ":" in raw
         or any(part in {"", ".", ".."} for part in raw.split("/"))
     ):
         raise RepairError("Git returned an unsafe tracked file path")
@@ -153,7 +160,7 @@ def validate_patch(patch: str, project_root: Path) -> tuple[str, ...]:
             right = _safe_patch_path(match.group(2))
             if left != right:
                 raise RepairError("File renames are not allowed")
-            if left in changed:
+            if any(item.casefold() == left.casefold() for item in changed):
                 raise RepairError("Patch contains duplicate file sections")
             changed.append(left)
             current_path = left
@@ -418,7 +425,7 @@ class RepairProposalService:
         approved: bool = False,
         tests_approved: bool = False,
     ) -> RepairApplyResult:
-        """Apply only after two approvals; run project code only after test approval."""
+        """Test the approved patch in a copy, then apply it to an unchanged source tree."""
         if approved is not True or tests_approved is not True:
             raise PermissionError(
                 "Separate approval is required to apply the patch and execute project tests"
@@ -440,10 +447,54 @@ class RepairProposalService:
         changed_files = validate_patch(patch, self.project_root)
         if not metadata.get("ready_for_review"):
             raise RepairError("Proposal did not pass all isolated static checks")
-        current_head, _ = self._repository_state()
+        current_head, tracked_files = self._repository_state()
         if current_head != metadata.get("base_commit"):
             raise RepairError("Project HEAD changed after proposal validation")
 
+        with tempfile.TemporaryDirectory(
+            prefix=f"chiyuri-repair-test-{proposal_id[:8]}-"
+        ) as temporary:
+            sandbox = Path(temporary)
+            self._copy_tracked_files(sandbox, tracked_files)
+            self._run(["git", "init", "--quiet"], sandbox)
+            self._run(["git", "add", "-A"], sandbox)
+            self._run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Chiyuri AI Sandbox",
+                    "-c",
+                    "user.email=chiyuri-sandbox@localhost",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Approved test baseline",
+                ],
+                sandbox,
+            )
+            self._run(
+                ["git", "apply", "--check", "--whitespace=error", "-"],
+                sandbox,
+                input_text=patch,
+            )
+            self._run(
+                ["git", "apply", "--whitespace=error", "-"],
+                sandbox,
+                input_text=patch,
+            )
+            checks = self._run_project_tests(sandbox)
+
+        if not all(item.passed for item in checks):
+            return RepairApplyResult(
+                False,
+                changed_files,
+                checks,
+                "Tests failed in the temporary copy; the original project was not changed.",
+            )
+
+        latest_head, _ = self._repository_state()
+        if latest_head != metadata.get("base_commit"):
+            raise RepairError("Project HEAD changed while the approved patch was being tested")
         self._run(
             ["git", "apply", "--check", "--whitespace=error", "-"],
             self.project_root,
@@ -454,25 +505,6 @@ class RepairProposalService:
             self.project_root,
             input_text=patch,
         )
-        checks = self._run_project_tests(self.project_root)
-        if not all(item.passed for item in checks):
-            rollback = self._run(
-                ["git", "apply", "--reverse", "--whitespace=error", "-"],
-                self.project_root,
-                input_text=patch,
-                check=False,
-            )
-            if rollback.returncode != 0:
-                raise RepairError(
-                    "Validation failed and automatic rollback also failed; "
-                    "inspect the project immediately"
-                )
-            return RepairApplyResult(
-                False,
-                changed_files,
-                checks,
-                "Validation failed; the applied patch was rolled back.",
-            )
         return RepairApplyResult(
             True,
             changed_files,

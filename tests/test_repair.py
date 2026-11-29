@@ -64,7 +64,7 @@ def _patch() -> str:
         "index 6f7a2c3..8d8a2c4 100644\n"
         "--- a/tests/test_sample.py\n"
         "+++ b/tests/test_sample.py\n"
-        "@@ -2 +2 @@\n"
+        "@@ -4 +4 @@\n"
         "-    assert VALUE == 1\n"
         "+    assert VALUE == 2\n"
     )
@@ -182,13 +182,13 @@ def test_stale_proposal_is_rejected_after_head_changes(tmp_path):
         )
 
 
-def test_failed_post_apply_tests_roll_back_patch(tmp_path, monkeypatch):
+def test_failed_sandbox_tests_leave_original_untouched(tmp_path, monkeypatch):
     root = _project(tmp_path)
     service = RepairProposalService(root, tmp_path / "proposals")
     proposal = service.propose(_patch())
 
     def fail_tests(cwd):
-        assert cwd == root
+        assert cwd != root
         return (RepairCheck("pytest", False, "forced failure"),)
 
     monkeypatch.setattr(service, "_run_project_tests", fail_tests)
