@@ -23,7 +23,8 @@ class FakeAdapter:
 
 def test_specialist_results_are_synthesized_by_central_chat_model():
     router = ModelRouter()
-    router.register(FakeAdapter("vision-1", frozenset({Capability.VISION}), "A red car"))
+    vision_adapter = FakeAdapter("vision-1", frozenset({Capability.VISION}), "A red car")
+    router.register(vision_adapter)
     router.register(FakeAdapter("central-1", frozenset({Capability.CHAT}), "I see a red car"))
     router.set_preferred("central-1")
 
@@ -36,7 +37,7 @@ def test_specialist_results_are_synthesized_by_central_chat_model():
     assert result.assistant_message == "I see a red car"
     assert result.central_model_id == "central-1"
     assert result.specialists[0].model_id == "vision-1"
-    assert router.adapters["vision-1"].system_prompt_received == "You are Chiyuri"
+    assert vision_adapter.system_prompt_received == "You are Chiyuri"
 
 
 def test_unavailable_specialist_is_reported_and_central_model_still_answers():

@@ -8,9 +8,9 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from chiyuri_ai.diagnostics import redact_text
-from uuid import uuid4
 
 MAX_FIELD_LENGTH = 512
 MAX_METADATA_BYTES = 16 * 1024
