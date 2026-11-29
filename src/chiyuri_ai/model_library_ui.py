@@ -166,6 +166,7 @@ class ModelLibraryDialog(QDialog):
         model = self.models[row]
         if model.repo_id == self.loaded_repo_id:
             return
+        self.loaded_repo_id = None
         self.file_list.clear()
         self._update_download_button()
         self.status.setText(f"Получаю список GGUF-файлов: {model.repo_id}")
