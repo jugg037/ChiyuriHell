@@ -36,7 +36,17 @@ _PROTECTED_FILES = frozenset(
     }
 )
 _PROTECTED_DIRECTORIES = frozenset(
-    {".github", ".git", ".venv", "__pycache__", "build", "dist", "node_modules", "packaging", "venv"}
+    {
+        ".github",
+        ".git",
+        ".venv",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "packaging",
+        "venv",
+    }
 )
 _DIFF_HEADER = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _PROPOSAL_ID = re.compile(r"^[0-9a-f]{32}$")
