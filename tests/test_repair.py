@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from chiyuri_ai.repair import (
+    RepairCheck,
     RepairError,
     RepairProposalService,
     validate_patch,
@@ -20,13 +21,18 @@ def _project(tmp_path: Path) -> Path:
     root = tmp_path / "project"
     (root / "src" / "chiyuri_ai").mkdir(parents=True)
     (root / "tests").mkdir()
-    (root / "src" / "chiyuri_ai" / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "src" / "chiyuri_ai" / "sample.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
     (root / "tests" / "test_sample.py").write_text(
-        "from chiyuri_ai.sample import VALUE\n\ndef test_value():\n    assert VALUE == 1\n",
+        "from chiyuri_ai.sample import VALUE\n\n"
+        "def test_value():\n    assert VALUE == 1\n",
         encoding="utf-8",
     )
     (root / "pyproject.toml").write_text(
-        "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        "[tool.pytest.ini_options]\n"
+        "testpaths = [\"tests\"]\n"
+        "pythonpath = [\"src\"]\n",
         encoding="utf-8",
     )
     _git(root, "init", "--quiet")
@@ -54,13 +60,23 @@ def _patch() -> str:
         "@@ -1 +1 @@\n"
         "-VALUE = 1\n"
         "+VALUE = 2\n"
+        "diff --git a/tests/test_sample.py b/tests/test_sample.py\n"
+        "index 6f7a2c3..8d8a2c4 100644\n"
+        "--- a/tests/test_sample.py\n"
+        "+++ b/tests/test_sample.py\n"
+        "@@ -2 +2 @@\n"
+        "-    assert VALUE == 1\n"
+        "+    assert VALUE == 2\n"
     )
 
 
-def test_patch_policy_allows_existing_source_file(tmp_path):
+def test_patch_policy_allows_existing_source_and_test_files(tmp_path):
     root = _project(tmp_path)
 
-    assert validate_patch(_patch(), root) == ("src/chiyuri_ai/sample.py",)
+    assert validate_patch(_patch(), root) == (
+        "src/chiyuri_ai/sample.py",
+        "tests/test_sample.py",
+    )
 
 
 @pytest.mark.parametrize(
@@ -105,29 +121,38 @@ def test_patch_policy_rejects_new_files_and_binary_changes(tmp_path):
         validate_patch(binary, root)
 
 
-def test_proposal_runs_in_sandbox_and_never_changes_original(tmp_path):
+def test_proposal_runs_static_checks_in_copy_and_never_executes_code(tmp_path):
     root = _project(tmp_path)
     service = RepairProposalService(root, tmp_path / "proposals")
 
     proposal = service.propose(_patch())
 
     assert proposal.ready_for_review is True
-    assert proposal.changed_files == ("src/chiyuri_ai/sample.py",)
-    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+    assert proposal.tests_pending is True
+    assert all(item.name != "pytest" for item in proposal.checks)
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(
+        encoding="utf-8"
+    ) == "VALUE = 1\n"
 
 
-def test_apply_requires_approval_and_rechecks_project_state(tmp_path):
+def test_apply_requires_separate_approval_for_patch_and_test_execution(tmp_path):
     root = _project(tmp_path)
     service = RepairProposalService(root, tmp_path / "proposals")
     proposal = service.propose(_patch())
 
     with pytest.raises(PermissionError):
         service.apply_approved(proposal.proposal_id)
+    with pytest.raises(PermissionError):
+        service.apply_approved(proposal.proposal_id, approved=True)
 
-    result = service.apply_approved(proposal.proposal_id, approved=True)
+    result = service.apply_approved(
+        proposal.proposal_id, approved=True, tests_approved=True
+    )
 
     assert result.applied is True
-    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(
+        encoding="utf-8"
+    ) == "VALUE = 2\n"
     assert "not committed or pushed" in result.message
 
 
@@ -135,7 +160,9 @@ def test_stale_proposal_is_rejected_after_head_changes(tmp_path):
     root = _project(tmp_path)
     service = RepairProposalService(root, tmp_path / "proposals")
     proposal = service.propose(_patch())
-    (root / "src" / "chiyuri_ai" / "sample.py").write_text("VALUE = 3\n", encoding="utf-8")
+    (root / "src" / "chiyuri_ai" / "sample.py").write_text(
+        "VALUE = 3\n", encoding="utf-8"
+    )
     _git(root, "add", "-A")
     _git(
         root,
@@ -150,26 +177,29 @@ def test_stale_proposal_is_rejected_after_head_changes(tmp_path):
     )
 
     with pytest.raises(RepairError, match="HEAD changed"):
-        service.apply_approved(proposal.proposal_id, approved=True)
+        service.apply_approved(
+            proposal.proposal_id, approved=True, tests_approved=True
+        )
 
 
-def test_failed_post_apply_checks_roll_back_patch(tmp_path, monkeypatch):
+def test_failed_post_apply_tests_roll_back_patch(tmp_path, monkeypatch):
     root = _project(tmp_path)
     service = RepairProposalService(root, tmp_path / "proposals")
     proposal = service.propose(_patch())
-    calls = 0
-    original = service._checks
 
-    def fail_on_apply(cwd):
-        nonlocal calls
-        calls += 1
-        if cwd == root:
-            from chiyuri_ai.repair import RepairCheck
-            return (RepairCheck("pytest", False, "forced failure"),)
-        return original(cwd)
+    def fail_tests(cwd):
+        assert cwd == root
+        return (RepairCheck("pytest", False, "forced failure"),)
 
-    monkeypatch.setattr(service, "_checks", fail_on_apply)
-    result = service.apply_approved(proposal.proposal_id, approved=True)
+    monkeypatch.setattr(service, "_run_project_tests", fail_tests)
+    result = service.apply_approved(
+        proposal.proposal_id, approved=True, tests_approved=True
+    )
 
     assert result.applied is False
-    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(
+        encoding="utf-8"
+    ) == "VALUE = 1\n"
+    assert (root / "tests" / "test_sample.py").read_text(
+        encoding="utf-8"
+    ).endswith("assert VALUE == 1\n")

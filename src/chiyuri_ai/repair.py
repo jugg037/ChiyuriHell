@@ -1,11 +1,10 @@
-"""Isolated, approval-gated validation of model-proposed source patches."""
+"""Approval-gated validation and rollback for model-proposed source patches."""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -13,7 +12,6 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
 from uuid import uuid4
 
 MAX_PATCH_BYTES = 256 * 1024
@@ -37,7 +35,9 @@ _PROTECTED_FILES = frozenset(
         "storage.py",
     }
 )
-_PROTECTED_DIRECTORIES = frozenset({".github", "packaging"})
+_PROTECTED_DIRECTORIES = frozenset(
+    {".github", ".git", ".venv", "build", "dist", "node_modules", "packaging", "venv"}
+)
 _DIFF_HEADER = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _PROPOSAL_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -61,6 +61,7 @@ class RepairProposal:
     patch_sha256: str
     checks: tuple[RepairCheck, ...]
     ready_for_review: bool
+    tests_pending: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,11 +88,27 @@ def _safe_patch_path(raw: str) -> str:
         raise RepairError("Patch contains a path traversal")
     if any(ord(char) < 32 for char in raw):
         raise RepairError("Patch path contains control characters")
+    if any(part.casefold() in _PROTECTED_DIRECTORIES for part in path.parts):
+        raise RepairError("Patch targets a protected directory")
     if path.suffix.casefold() not in _ALLOWED_SUFFIXES:
         raise RepairError("Only existing Python and Markdown files may be patched")
-    if path.parts[0] in _PROTECTED_DIRECTORIES or path.name in _PROTECTED_FILES:
-        raise RepairError("Patch targets a protected security or packaging file")
+    if path.name in _PROTECTED_FILES:
+        raise RepairError("Patch targets a protected security file")
     return path.as_posix()
+
+
+def _safe_tracked_path(raw: str) -> str:
+    """Validate a trusted Git path for copying; do not apply patch allowlist rules."""
+    if (
+        not raw
+        or raw.startswith("/")
+        or "\\" in raw
+        or "\x00" in raw
+        or re.match(r"^[A-Za-z]:", raw)
+        or any(part in {"", ".", ".."} for part in raw.split("/"))
+    ):
+        raise RepairError("Git returned an unsafe tracked file path")
+    return PurePosixPath(raw).as_posix()
 
 
 def validate_patch(patch: str, project_root: Path) -> tuple[str, ...]:
@@ -127,6 +144,8 @@ def validate_patch(patch: str, project_root: Path) -> tuple[str, ...]:
     has_hunk = False
     for line in patch.splitlines():
         if line.startswith("diff --git "):
+            if current_path and not has_hunk:
+                raise RepairError("Each changed file must contain at least one patch hunk")
             match = _DIFF_HEADER.fullmatch(line)
             if match is None:
                 raise RepairError("Patch contains an unsupported diff header")
@@ -172,7 +191,7 @@ def validate_patch(patch: str, project_root: Path) -> tuple[str, ...]:
 
 
 class RepairProposalService:
-    """Tests proposed changes in a temporary Git repository; never executes model commands."""
+    """Tests static properties before approval; runs project tests only after approval."""
 
     def __init__(
         self,
@@ -183,6 +202,12 @@ class RepairProposalService:
         self.project_root = Path(project_root).expanduser().resolve()
         self.proposals_directory = Path(proposals_directory).expanduser().resolve()
         self.timeout_seconds = max(10, min(int(timeout_seconds), 600))
+        try:
+            self.proposals_directory.relative_to(self.project_root)
+        except ValueError:
+            pass
+        else:
+            raise RepairError("Proposal storage must be outside the source project")
 
     def _run(
         self,
@@ -234,7 +259,7 @@ class RepairProposalService:
 
     def _copy_tracked_files(self, sandbox: Path, tracked_files: list[str]) -> None:
         for raw in tracked_files:
-            relative = _safe_patch_path(raw)
+            relative = _safe_tracked_path(raw)
             source = self.project_root.joinpath(*PurePosixPath(relative).parts)
             if source.is_symlink():
                 continue
@@ -249,23 +274,20 @@ class RepairProposalService:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(resolved, destination)
 
-    def _checks(self, cwd: Path) -> tuple[RepairCheck, ...]:
+    def _static_checks(self, cwd: Path) -> tuple[RepairCheck, ...]:
         checks: list[RepairCheck] = []
-        commands: list[tuple[str, list[str], bool]] = []
+        commands: list[tuple[str, list[str]]] = []
         if (cwd / "src").is_dir():
             commands.append(
-                ("python_compile", [sys.executable, "-m", "compileall", "-q", "src"], True)
+                ("python_compile", [sys.executable, "-m", "compileall", "-q", "src"])
             )
+        else:
+            checks.append(RepairCheck("python_compile", False, "src directory is missing"))
         if importlib.util.find_spec("ruff") is not None:
-            commands.append(("ruff", [sys.executable, "-m", "ruff", "check", "."], True))
+            commands.append(("ruff", [sys.executable, "-m", "ruff", "check", "."]))
         else:
-            checks.append(RepairCheck("ruff", False, "Ruff is not installed; lint check skipped"))
-        if importlib.util.find_spec("pytest") is not None:
-            commands.append(("pytest", [sys.executable, "-m", "pytest", "-q"], True))
-        else:
-            checks.append(RepairCheck("pytest", False, "pytest is not installed; tests skipped"))
-
-        for name, command, required in commands:
+            checks.append(RepairCheck("ruff", False, "Ruff is not installed"))
+        for name, command in commands:
             try:
                 result = self._run(command, cwd, check=False)
                 output = (result.stdout or result.stderr).strip()
@@ -273,17 +295,45 @@ class RepairProposalService:
                     RepairCheck(
                         name,
                         result.returncode == 0,
-                        output[-MAX_COMMAND_OUTPUT:] or (
-                            "passed" if result.returncode == 0 else "failed without details"
-                        ),
+                        output[-MAX_COMMAND_OUTPUT:]
+                        or ("passed" if result.returncode == 0 else "failed without details"),
                     )
                 )
             except RepairError as exc:
                 checks.append(RepairCheck(name, False, str(exc)[:MAX_COMMAND_OUTPUT]))
         return tuple(checks)
 
+    def _run_project_tests(self, cwd: Path) -> tuple[RepairCheck, ...]:
+        if importlib.util.find_spec("pytest") is None:
+            return (RepairCheck("pytest", False, "pytest is not installed"),)
+        try:
+            result = self._run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                ],
+                cwd,
+                check=False,
+            )
+        except RepairError as exc:
+            return (RepairCheck("pytest", False, str(exc)[:MAX_COMMAND_OUTPUT]),)
+        output = (result.stdout or result.stderr).strip()
+        return (
+            RepairCheck(
+                "pytest",
+                result.returncode == 0,
+                output[-MAX_COMMAND_OUTPUT:]
+                or ("passed" if result.returncode == 0 else "failed without details"),
+            ),
+        )
+
     def propose(self, patch: str) -> RepairProposal:
-        """Validate a patch in an isolated temporary copy without touching the source tree."""
+        """Validate a patch in a temporary copy; no proposed Python code is executed."""
         self.proposals_directory.mkdir(parents=True, exist_ok=True)
         changed_files = validate_patch(patch, self.project_root)
         base_commit, tracked_files = self._repository_state()
@@ -295,10 +345,7 @@ class RepairProposalService:
             sandbox = Path(temporary)
             self._copy_tracked_files(sandbox, tracked_files)
             self._run(["git", "init", "--quiet"], sandbox)
-            self._run(
-                ["git", "add", "-A"],
-                sandbox,
-            )
+            self._run(["git", "add", "-A"], sandbox)
             self._run(
                 [
                     "git",
@@ -313,8 +360,16 @@ class RepairProposalService:
                 ],
                 sandbox,
             )
-            self._run(["git", "apply", "--check", "--whitespace=error", "-"], sandbox, input_text=patch)
-            self._run(["git", "apply", "--whitespace=error", "-"], sandbox, input_text=patch)
+            self._run(
+                ["git", "apply", "--check", "--whitespace=error", "-"],
+                sandbox,
+                input_text=patch,
+            )
+            self._run(
+                ["git", "apply", "--whitespace=error", "-"],
+                sandbox,
+                input_text=patch,
+            )
             diff_check = self._run(["git", "diff", "--check"], sandbox, check=False)
             checks = [
                 RepairCheck(
@@ -324,7 +379,7 @@ class RepairProposalService:
                     or ("passed" if diff_check.returncode == 0 else "failed"),
                 )
             ]
-            checks.extend(self._checks(sandbox))
+            checks.extend(self._static_checks(sandbox))
 
         ready = bool(checks) and all(item.passed for item in checks)
         patch_path = self.proposals_directory / f"{proposal_id}.patch"
@@ -339,6 +394,7 @@ class RepairProposalService:
             "patch_sha256": digest,
             "checks": [asdict(item) for item in checks],
             "ready_for_review": ready,
+            "tests_pending": True,
         }
         temporary_metadata.write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -352,12 +408,21 @@ class RepairProposalService:
             digest,
             tuple(checks),
             ready,
+            True,
         )
 
-    def apply_approved(self, proposal_id: str, *, approved: bool = False) -> RepairApplyResult:
-        """Apply only after external UI approval; rollback if source checks fail."""
-        if approved is not True:
-            raise PermissionError("Explicit user approval is required before applying a patch")
+    def apply_approved(
+        self,
+        proposal_id: str,
+        *,
+        approved: bool = False,
+        tests_approved: bool = False,
+    ) -> RepairApplyResult:
+        """Apply only after two approvals; run project code only after test approval."""
+        if approved is not True or tests_approved is not True:
+            raise PermissionError(
+                "Separate approval is required to apply the patch and execute project tests"
+            )
         if not isinstance(proposal_id, str) or not _PROPOSAL_ID.fullmatch(proposal_id):
             raise RepairError("Invalid repair proposal identifier")
         metadata_path = self.proposals_directory / f"{proposal_id}.json"
@@ -374,14 +439,22 @@ class RepairProposalService:
             raise RepairError("Repair patch integrity check failed")
         changed_files = validate_patch(patch, self.project_root)
         if not metadata.get("ready_for_review"):
-            raise RepairError("Proposal did not pass all isolated checks")
+            raise RepairError("Proposal did not pass all isolated static checks")
         current_head, _ = self._repository_state()
         if current_head != metadata.get("base_commit"):
             raise RepairError("Project HEAD changed after proposal validation")
 
-        self._run(["git", "apply", "--check", "--whitespace=error", "-"], self.project_root, input_text=patch)
-        self._run(["git", "apply", "--whitespace=error", "-"], self.project_root, input_text=patch)
-        checks = self._checks(self.project_root)
+        self._run(
+            ["git", "apply", "--check", "--whitespace=error", "-"],
+            self.project_root,
+            input_text=patch,
+        )
+        self._run(
+            ["git", "apply", "--whitespace=error", "-"],
+            self.project_root,
+            input_text=patch,
+        )
+        checks = self._run_project_tests(self.project_root)
         if not all(item.passed for item in checks):
             rollback = self._run(
                 ["git", "apply", "--reverse", "--whitespace=error", "-"],
@@ -391,7 +464,8 @@ class RepairProposalService:
             )
             if rollback.returncode != 0:
                 raise RepairError(
-                    "Validation failed and automatic rollback also failed; inspect the project immediately"
+                    "Validation failed and automatic rollback also failed; "
+                    "inspect the project immediately"
                 )
             return RepairApplyResult(
                 False,
