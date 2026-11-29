@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from chiyuri_ai.repair import (
+    RepairError,
+    RepairProposalService,
+    validate_patch,
+)
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+def _project(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    (root / "src" / "chiyuri_ai").mkdir(parents=True)
+    (root / "tests").mkdir()
+    (root / "src" / "chiyuri_ai" / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "tests" / "test_sample.py").write_text(
+        "from chiyuri_ai.sample import VALUE\n\ndef test_value():\n    assert VALUE == 1\n",
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        encoding="utf-8",
+    )
+    _git(root, "init", "--quiet")
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "-c",
+        "user.name=Chiyuri Tests",
+        "-c",
+        "user.email=tests@localhost",
+        "commit",
+        "--quiet",
+        "-m",
+        "baseline",
+    )
+    return root
+
+
+def _patch() -> str:
+    return (
+        "diff --git a/src/chiyuri_ai/sample.py b/src/chiyuri_ai/sample.py\n"
+        "index 6f7a2c3..8d8a2c4 100644\n"
+        "--- a/src/chiyuri_ai/sample.py\n"
+        "+++ b/src/chiyuri_ai/sample.py\n"
+        "@@ -1 +1 @@\n"
+        "-VALUE = 1\n"
+        "+VALUE = 2\n"
+    )
+
+
+def test_patch_policy_allows_existing_source_file(tmp_path):
+    root = _project(tmp_path)
+
+    assert validate_patch(_patch(), root) == ("src/chiyuri_ai/sample.py",)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../../outside.py",
+        "/absolute.py",
+        "C:/outside.py",
+        "src/chiyuri_ai/permissions.py",
+        ".github/workflows/ci.yml",
+        "src/chiyuri_ai/new_file.py",
+        "src/chiyuri_ai/sample.exe",
+    ],
+)
+def test_patch_policy_rejects_unsafe_or_protected_targets(tmp_path, path):
+    root = _project(tmp_path)
+    patch = (
+        f"diff --git a/{path} b/{path}\n"
+        f"--- a/{path}\n"
+        f"+++ b/{path}\n"
+        "@@ -1 +1 @@\n-old\n+new\n"
+    )
+
+    with pytest.raises(RepairError):
+        validate_patch(patch, root)
+
+
+def test_patch_policy_rejects_new_files_and_binary_changes(tmp_path):
+    root = _project(tmp_path)
+    new_file = (
+        "diff --git a/src/chiyuri_ai/new.py b/src/chiyuri_ai/new.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/src/chiyuri_ai/new.py\n"
+        "@@ -0,0 +1 @@\n+value = 1\n"
+    )
+    binary = "diff --git a/src/chiyuri_ai/sample.py b/src/chiyuri_ai/sample.py\nGIT binary patch\n"
+
+    with pytest.raises(RepairError):
+        validate_patch(new_file, root)
+    with pytest.raises(RepairError):
+        validate_patch(binary, root)
+
+
+def test_proposal_runs_in_sandbox_and_never_changes_original(tmp_path):
+    root = _project(tmp_path)
+    service = RepairProposalService(root, tmp_path / "proposals")
+
+    proposal = service.propose(_patch())
+
+    assert proposal.ready_for_review is True
+    assert proposal.changed_files == ("src/chiyuri_ai/sample.py",)
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_apply_requires_approval_and_rechecks_project_state(tmp_path):
+    root = _project(tmp_path)
+    service = RepairProposalService(root, tmp_path / "proposals")
+    proposal = service.propose(_patch())
+
+    with pytest.raises(PermissionError):
+        service.apply_approved(proposal.proposal_id)
+
+    result = service.apply_approved(proposal.proposal_id, approved=True)
+
+    assert result.applied is True
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert "not committed or pushed" in result.message
+
+
+def test_stale_proposal_is_rejected_after_head_changes(tmp_path):
+    root = _project(tmp_path)
+    service = RepairProposalService(root, tmp_path / "proposals")
+    proposal = service.propose(_patch())
+    (root / "src" / "chiyuri_ai" / "sample.py").write_text("VALUE = 3\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "-c",
+        "user.name=Chiyuri Tests",
+        "-c",
+        "user.email=tests@localhost",
+        "commit",
+        "--quiet",
+        "-m",
+        "new head",
+    )
+
+    with pytest.raises(RepairError, match="HEAD changed"):
+        service.apply_approved(proposal.proposal_id, approved=True)
+
+
+def test_failed_post_apply_checks_roll_back_patch(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    service = RepairProposalService(root, tmp_path / "proposals")
+    proposal = service.propose(_patch())
+    calls = 0
+    original = service._checks
+
+    def fail_on_apply(cwd):
+        nonlocal calls
+        calls += 1
+        if cwd == root:
+            from chiyuri_ai.repair import RepairCheck
+            return (RepairCheck("pytest", False, "forced failure"),)
+        return original(cwd)
+
+    monkeypatch.setattr(service, "_checks", fail_on_apply)
+    result = service.apply_approved(proposal.proposal_id, approved=True)
+
+    assert result.applied is False
+    assert (root / "src" / "chiyuri_ai" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
