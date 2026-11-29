@@ -204,3 +204,16 @@ def test_failed_sandbox_tests_leave_original_untouched(tmp_path, monkeypatch):
     assert (root / "tests" / "test_sample.py").read_text(
         encoding="utf-8"
     ).endswith("assert VALUE == 1\n")
+
+
+
+def test_frozen_app_requires_external_python_when_missing(tmp_path, monkeypatch):
+    import sys
+
+    from chiyuri_ai import repair
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(repair.shutil, "which", lambda _name: None)
+
+    with pytest.raises(RepairError, match="external Python 3.11"):
+        RepairProposalService(tmp_path / "project", tmp_path / "proposals")

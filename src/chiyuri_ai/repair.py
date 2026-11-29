@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -224,16 +223,61 @@ class RepairProposalService:
         project_root: Path,
         proposals_directory: Path,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        python_command: tuple[str, ...] | None = None,
     ) -> None:
         self.project_root = Path(project_root).expanduser().resolve()
         self.proposals_directory = Path(proposals_directory).expanduser().resolve()
         self.timeout_seconds = max(10, min(int(timeout_seconds), 600))
+        self.python_command = (
+            tuple(python_command)
+            if python_command is not None
+            else self._discover_python_command()
+        )
         try:
             self.proposals_directory.relative_to(self.project_root)
         except ValueError:
             pass
         else:
             raise RepairError("Proposal storage must be outside the source project")
+
+    def _discover_python_command(self) -> tuple[str, ...]:
+        if not getattr(sys, "frozen", False):
+            return (sys.executable,)
+        candidates: list[tuple[str, ...]] = []
+        for executable in ("python", "python3"):
+            located = shutil.which(executable)
+            if located:
+                candidates.append((located,))
+        launcher = shutil.which("py")
+        if launcher:
+            candidates.append((launcher, "-3.11"))
+        for candidate in candidates:
+            try:
+                result = subprocess.run(
+                    [
+                        *candidate,
+                        "-c",
+                        "import sys; raise SystemExit(sys.version_info < (3, 11))",
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if result.returncode == 0:
+                return candidate
+        raise RepairError(
+            "Safe repair validation requires an external Python 3.11+ installation"
+        )
+
+    def _module_available(self, module: str, cwd: Path) -> bool:
+        result = self._run(
+            [*self.python_command, "-c", f"import {module}"],
+            cwd,
+            check=False,
+        )
+        return result.returncode == 0
 
     def _run(
         self,
@@ -307,12 +351,12 @@ class RepairProposalService:
         commands: list[tuple[str, list[str]]] = []
         if (cwd / "src").is_dir():
             commands.append(
-                ("python_compile", [sys.executable, "-m", "compileall", "-q", "src"])
+                ("python_compile", [*self.python_command, "-m", "compileall", "-q", "src"])
             )
         else:
             checks.append(RepairCheck("python_compile", False, "src directory is missing"))
-        if importlib.util.find_spec("ruff") is not None:
-            commands.append(("ruff", [sys.executable, "-m", "ruff", "check", "."]))
+        if self._module_available("ruff", cwd):
+            commands.append(("ruff", [*self.python_command, "-m", "ruff", "check", "."]))
         else:
             checks.append(RepairCheck("ruff", False, "Ruff is not installed"))
         for name, command in commands:
@@ -332,12 +376,12 @@ class RepairProposalService:
         return tuple(checks)
 
     def _run_project_tests(self, cwd: Path) -> tuple[RepairCheck, ...]:
-        if importlib.util.find_spec("pytest") is None:
+        if not self._module_available("pytest", cwd):
             return (RepairCheck("pytest", False, "pytest is not installed"),)
         try:
             result = self._run(
                 [
-                    sys.executable,
+                    *self.python_command,
                     "-B",
                     "-m",
                     "pytest",
