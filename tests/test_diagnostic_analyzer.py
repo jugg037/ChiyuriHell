@@ -119,15 +119,25 @@ def test_model_output_is_bounded_and_never_treated_as_command(tmp_path):
 def test_rotated_log_order_keeps_current_errors(tmp_path):
     center = DiagnosticCenter(tmp_path / "Diagnostics")
     center.log_path.with_name("chiyuri.log.3").write_text(
-        "old rotated entry\\n", encoding="utf-8"
+        "old rotated entry\n", encoding="utf-8"
     )
     center.log_path.with_name("chiyuri.log.1").write_text(
-        "recent rotated entry\\n", encoding="utf-8"
+        "recent rotated entry\n", encoding="utf-8"
     )
-    center.log_path.write_text("current critical error\\n", encoding="utf-8")
+    center.log_path.write_text("current critical error\n", encoding="utf-8")
 
     result = LocalDiagnosticAnalyzer(center).read_recent_logs()
 
     assert "current critical error" in result
     assert "recent rotated entry" in result
     assert result.index("old rotated entry") < result.index("current critical error")
+
+
+
+def test_large_log_read_is_limited_to_recent_bytes(tmp_path):
+    center = DiagnosticCenter(tmp_path / "Diagnostics")
+    center.log_path.write_bytes(b"x" * (3 * 1024 * 1024) + b"recent error")
+    result = LocalDiagnosticAnalyzer(center).read_recent_logs()
+
+    assert len(result) <= 120_000
+    assert result.endswith("recent error")

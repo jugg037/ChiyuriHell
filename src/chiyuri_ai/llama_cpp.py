@@ -9,6 +9,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from chiyuri_ai.models import Capability, GenerationRequest, GenerationResult
 
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
 
 class _NoRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, new_url):
@@ -70,7 +72,10 @@ class LlamaCppServerAdapter:
         )
         try:
             with self._opener.open(http_request, timeout=self.timeout_seconds) as response:
-                result = json.loads(response.read().decode("utf-8"))
+                response_body = response.read(_MAX_RESPONSE_BYTES + 1)
+                if len(response_body) > _MAX_RESPONSE_BYTES:
+                    raise RuntimeError("llama.cpp response exceeded the size limit")
+                result = json.loads(response_body.decode("utf-8"))
         except (OSError, URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"llama.cpp request failed: {exc}") from exc
 

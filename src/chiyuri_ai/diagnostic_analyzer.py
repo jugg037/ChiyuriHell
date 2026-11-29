@@ -109,11 +109,12 @@ class LocalDiagnosticAnalyzer:
             try:
                 if not path.is_file():
                     continue
-                payload = path.read_bytes()
+                with path.open("rb") as stream:
+                    stream.seek(0, 2)
+                    stream.seek(max(0, stream.tell() - MAX_LOG_BYTES))
+                    payload = stream.read(MAX_LOG_BYTES)
             except OSError:
                 continue
-            if len(payload) > MAX_LOG_BYTES:
-                payload = payload[-MAX_LOG_BYTES:]
             decoded = payload.decode("utf-8", errors="replace")
             safe_lines = [
                 redact_text(line[:MAX_LINE_CHARS])
