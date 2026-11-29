@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from chiyuri_ai import __version__
 from chiyuri_ai.avatar_manager import AvatarManagerDialog
 from chiyuri_ai.diagnostics import DiagnosticCenter
+from chiyuri_ai.diagnostic_analyzer import LocalDiagnosticAnalyzer, format_analysis
 from chiyuri_ai.llama_cpp import LlamaCppServerAdapter
 from chiyuri_ai.memory import ConversationMemory
 from chiyuri_ai.model_library_ui import ModelLibraryDialog
@@ -150,6 +151,28 @@ class StatusWorker(QThread):
         self.completed.emit(f"{engine} · RAM свободно: {ram_gb:.1f} GB{gpu}")
 
 
+class DiagnosticAnalysisWorker(QThread):
+    """Analyzes bounded, redacted application logs without blocking Qt."""
+
+    completed = Signal(str, bool)
+    failed = Signal(str)
+
+    def __init__(self, diagnostics: DiagnosticCenter, local_adapter: LlamaCppServerAdapter):
+        super().__init__()
+        self.diagnostics = diagnostics
+        self.local_adapter = local_adapter
+
+    def run(self) -> None:
+        try:
+            result = LocalDiagnosticAnalyzer(
+                self.diagnostics, self.local_adapter
+            ).analyze()
+            self.completed.emit(format_analysis(result), bool(result["local_model_used"]))
+        except Exception as exc:  # noqa: BLE001 - surface safe analyzer failures in the UI
+            logging.getLogger(__name__).exception("Diagnostic analysis failed")
+            self.failed.emit(f"{type(exc).__name__}: {str(exc)[:300]}")
+
+
 class MainWindow(QMainWindow):
     """First usable local chat interface with persistent history."""
 
@@ -200,6 +223,7 @@ class MainWindow(QMainWindow):
         self.web_worker: WebResearchWorker | None = None
         self.monitor = ResourceMonitor()
         self.status_worker: StatusWorker | None = None
+        self.diagnostic_worker: DiagnosticAnalysisWorker | None = None
 
         self.setWindowTitle(f"Chiyuri AI · {__version__}")
         self.resize(1120, 760)
@@ -224,6 +248,7 @@ class MainWindow(QMainWindow):
         self.avatar_button = QPushButton("Аватар")
         self.diagnostics_button = QPushButton("Диагностика")
         self.self_check_button = QPushButton("Самопроверка")
+        self.analyze_errors_button = QPushButton("Анализ ошибок")
         self.persona_button.clicked.connect(self.create_personality)
         self.web_button.clicked.connect(self.search_web)
         self.provider_button.clicked.connect(self.manage_providers)
@@ -231,6 +256,7 @@ class MainWindow(QMainWindow):
         self.avatar_button.clicked.connect(self.open_avatar_manager)
         self.diagnostics_button.clicked.connect(self.export_diagnostics)
         self.self_check_button.clicked.connect(self.run_diagnostics_check)
+        self.analyze_errors_button.clicked.connect(self.analyze_errors)
         self.send_button.clicked.connect(self.send_message)
 
         input_row = QHBoxLayout()
@@ -242,6 +268,7 @@ class MainWindow(QMainWindow):
         input_row.addWidget(self.avatar_button)
         input_row.addWidget(self.diagnostics_button)
         input_row.addWidget(self.self_check_button)
+        input_row.addWidget(self.analyze_errors_button)
         input_row.addWidget(self.send_button)
 
         layout = QVBoxLayout()
@@ -323,6 +350,41 @@ class MainWindow(QMainWindow):
                 f"Самопроверка пройдена: {len(checks)} проверок", 8000
             )
             self.diagnostics.logger.info("Self-check passed: %s checks", len(checks))
+
+    def analyze_errors(self) -> None:
+        if self.diagnostic_worker is not None and self.diagnostic_worker.isRunning():
+            return
+        self.analyze_errors_button.setEnabled(False)
+        self.statusBar().showMessage("Анализирую локальные журналы ошибок…")
+        self.diagnostic_worker = DiagnosticAnalysisWorker(
+            self.diagnostics, self.chat_adapter
+        )
+        self.diagnostic_worker.completed.connect(self.on_diagnostic_analysis)
+        self.diagnostic_worker.failed.connect(self.on_diagnostic_analysis_error)
+        self.diagnostic_worker.finished.connect(
+            lambda: self.analyze_errors_button.setEnabled(True)
+        )
+        self.diagnostic_worker.start()
+
+    def on_diagnostic_analysis(self, report: str, local_model_used: bool) -> None:
+        self.chat.append(
+            "<p><b>Локальный анализ ошибок:</b></p><pre>"
+            + html.escape(report)
+            + "</pre>"
+        )
+        model_status = " · локальная модель использована" if local_model_used else (
+            " · детерминированный анализ (без модели)"
+        )
+        self.statusBar().showMessage("Анализ завершён" + model_status, 12000)
+
+    def on_diagnostic_analysis_error(self, error: str) -> None:
+        safe_error = html.escape(error)
+        self.chat.append(
+            '<p style="color:#ff9b9b"><b>Ошибка анализа:</b> '
+            + safe_error
+            + "</p>"
+        )
+        self.statusBar().showMessage("Не удалось выполнить анализ ошибок", 10000)
 
     def export_diagnostics(self) -> None:
         destination, _ = QFileDialog.getSaveFileName(
