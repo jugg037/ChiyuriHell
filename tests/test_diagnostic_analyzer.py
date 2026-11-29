@@ -141,3 +141,12 @@ def test_large_log_read_is_limited_to_recent_bytes(tmp_path):
 
     assert len(result) <= 120_000
     assert result.endswith("recent error")
+
+
+
+def test_generic_memory_error_is_not_mislabeled_as_cuda(tmp_path):
+    analyzer = LocalDiagnosticAnalyzer(DiagnosticCenter(tmp_path / "Diagnostics"))
+
+    findings = analyzer.classify("MemoryError: out of memory")
+
+    assert all(item["id"] != "cuda_oom" for item in findings)
