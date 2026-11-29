@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from chiyuri_ai.diagnostics import redact_text
 from chiyuri_ai.huggingface import (
     HubModel,
     HuggingFaceCatalog,
@@ -37,12 +38,12 @@ class CatalogWorker(QThread):
         try:
             self.completed.emit(HuggingFaceCatalog().search(self.query, self.author))
         except Exception as exc:  # noqa: BLE001 - show provider/network failures in the UI
-            self.failed.emit(str(exc))
+            self.failed.emit(redact_text(str(exc))[:500])
 
 
 class FilesWorker(QThread):
-    completed = Signal(object)
-    failed = Signal(str)
+    completed = Signal(str, object)
+    failed = Signal(str, str)
 
     def __init__(self, repo_id: str) -> None:
         super().__init__()
@@ -50,9 +51,11 @@ class FilesWorker(QThread):
 
     def run(self) -> None:
         try:
-            self.completed.emit(HuggingFaceCatalog().list_gguf_files(self.repo_id))
+            self.completed.emit(
+                self.repo_id, HuggingFaceCatalog().list_gguf_files(self.repo_id)
+            )
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(str(exc))
+            self.failed.emit(self.repo_id, redact_text(str(exc))[:500])
 
 
 class DownloadWorker(QThread):
@@ -72,7 +75,7 @@ class DownloadWorker(QThread):
             )
             self.completed.emit(str(path))
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(str(exc))
+            self.failed.emit(redact_text(str(exc))[:500])
 
 
 class ModelLibraryDialog(QDialog):
@@ -82,6 +85,7 @@ class ModelLibraryDialog(QDialog):
         super().__init__(parent)
         self.models_directory = models_directory
         self.models: list[HubModel] = []
+        self.loaded_repo_id: str | None = None
         self.setWindowTitle("Библиотека моделей · Hugging Face")
         self.setMinimumSize(760, 560)
 
@@ -141,6 +145,7 @@ class ModelLibraryDialog(QDialog):
 
     def _show_models(self, models: object) -> None:
         self.models = models if isinstance(models, list) else []
+        self.loaded_repo_id = None
         self.model_list.clear()
         self.file_list.clear()
         for model in self.models:
@@ -155,18 +160,27 @@ class ModelLibraryDialog(QDialog):
     def load_files(self, row: int) -> None:
         if not 0 <= row < len(self.models):
             self.file_list.clear()
+            self.loaded_repo_id = None
             self._update_download_button()
             return
+        model = self.models[row]
+        if model.repo_id == self.loaded_repo_id:
+            return
+        self.file_list.clear()
+        self._update_download_button()
+        self.status.setText(f"Получаю список GGUF-файлов: {model.repo_id}")
         if self.files_worker is not None and self.files_worker.isRunning():
             return
-        model = self.models[row]
-        self.status.setText(f"Получаю список GGUF-файлов: {model.repo_id}")
         self.files_worker = FilesWorker(model.repo_id)
         self.files_worker.completed.connect(self._show_files)
-        self.files_worker.failed.connect(self._show_error)
+        self.files_worker.failed.connect(self._show_files_error)
+        self.files_worker.finished.connect(self._load_current_model_files)
         self.files_worker.start()
 
-    def _show_files(self, files: object) -> None:
+    def _show_files(self, repo_id: str, files: object) -> None:
+        row = self.model_list.currentRow()
+        if not 0 <= row < len(self.models) or self.models[row].repo_id != repo_id:
+            return
         self.file_list.clear()
         for item in files if isinstance(files, list) else []:
             size = (
@@ -176,8 +190,19 @@ class ModelLibraryDialog(QDialog):
             )
             self.file_list.addItem(f"{item.filename}  ·  {size}")
             self.file_list.item(self.file_list.count() - 1).setData(256, item.filename)
+        self.loaded_repo_id = repo_id
         self.status.setText(f"GGUF-файлов найдено: {self.file_list.count()}")
         self._update_download_button()
+
+    def _show_files_error(self, repo_id: str, error: str) -> None:
+        row = self.model_list.currentRow()
+        if 0 <= row < len(self.models) and self.models[row].repo_id == repo_id:
+            self._show_error(error)
+
+    def _load_current_model_files(self) -> None:
+        row = self.model_list.currentRow()
+        if 0 <= row < len(self.models):
+            self.load_files(row)
 
     def _update_download_button(self, _row: int = -1) -> None:
         self.download_button.setEnabled(
