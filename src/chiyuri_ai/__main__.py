@@ -39,6 +39,7 @@ from chiyuri_ai.provider_ui import ProviderManagerDialog
 from chiyuri_ai.providers import OpenAICompatibleAdapter, ProviderStore
 from chiyuri_ai.research import InternetResearchService, SearxNGSearchProvider
 from chiyuri_ai.resources import ResourceMonitor
+from chiyuri_ai.repair_ui import RepairManagerDialog
 from chiyuri_ai.service import ConversationService
 from chiyuri_ai.storage import StoragePaths
 
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
         self.diagnostics_button = QPushButton("Диагностика")
         self.self_check_button = QPushButton("Самопроверка")
         self.analyze_errors_button = QPushButton("Анализ ошибок")
+        self.repair_button = QPushButton("Исправления")
         self.persona_button.clicked.connect(self.create_personality)
         self.web_button.clicked.connect(self.search_web)
         self.provider_button.clicked.connect(self.manage_providers)
@@ -257,22 +259,30 @@ class MainWindow(QMainWindow):
         self.diagnostics_button.clicked.connect(self.export_diagnostics)
         self.self_check_button.clicked.connect(self.run_diagnostics_check)
         self.analyze_errors_button.clicked.connect(self.analyze_errors)
+        self.repair_button.clicked.connect(self.open_repair_manager)
         self.send_button.clicked.connect(self.send_message)
+
+        tool_row_one = QHBoxLayout()
+        tool_row_one.addWidget(self.web_button)
+        tool_row_one.addWidget(self.persona_button)
+        tool_row_one.addWidget(self.provider_button)
+        tool_row_one.addWidget(self.model_library_button)
+        tool_row_one.addWidget(self.avatar_button)
+
+        tool_row_two = QHBoxLayout()
+        tool_row_two.addWidget(self.diagnostics_button)
+        tool_row_two.addWidget(self.self_check_button)
+        tool_row_two.addWidget(self.analyze_errors_button)
+        tool_row_two.addWidget(self.repair_button)
 
         input_row = QHBoxLayout()
         input_row.addWidget(self.input, 1)
-        input_row.addWidget(self.web_button)
-        input_row.addWidget(self.persona_button)
-        input_row.addWidget(self.provider_button)
-        input_row.addWidget(self.model_library_button)
-        input_row.addWidget(self.avatar_button)
-        input_row.addWidget(self.diagnostics_button)
-        input_row.addWidget(self.self_check_button)
-        input_row.addWidget(self.analyze_errors_button)
         input_row.addWidget(self.send_button)
 
         layout = QVBoxLayout()
         layout.addWidget(self.chat, 1)
+        layout.addLayout(tool_row_one)
+        layout.addLayout(tool_row_two)
         layout.addLayout(input_row)
         central = QWidget()
         central.setLayout(layout)
@@ -320,6 +330,19 @@ class MainWindow(QMainWindow):
 
     def open_avatar_manager(self) -> None:
         dialog = AvatarManagerDialog(self.paths.avatars, self)
+        dialog.exec()
+
+    def open_repair_manager(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.statusBar().showMessage("Дождись завершения текущего ответа")
+            return
+        dialog = RepairManagerDialog(
+            self.diagnostics,
+            self.chat_adapter,
+            self.paths.root,
+            self.active_personality.to_prompt(),
+            self,
+        )
         dialog.exec()
 
     def run_diagnostics_check(self) -> None:
